@@ -25,7 +25,7 @@ Three chessboard photographs are included in `camera_localization/DATA/CALLIBRAT
 
 ## Method
 
-The pipeline in the external `Image_localization` repository (`src/`: `localization.py`, `core.py`) (`localization.py`, `core.py`) is a frame-to-frame monocular visual odometry loop:
+The pipeline in the external `Image_localization` repository (`src/localization.py` and `src/core.py`) is a frame-to-frame monocular visual odometry loop:
 
 1. **Features.** SIFT keypoints are detected on the first frame (`getNewFeatures`) and re-detected when fewer than 500 tracked points remain.
 2. **Tracking.** Points are followed between consecutive frames with the pyramidal Kanade-Lucas-Tomasi tracker (21x21 window, 3 pyramid levels). A backward-tracking check keeps only points that return to within 1 pixel of where they started.
