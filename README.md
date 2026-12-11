@@ -1,73 +1,121 @@
 # Image Localization and Mapping
 
-Code for the M.Sc. thesis work on **monocular image localization and 3-D mapping**: estimating where a single moving camera is, and the structure of the scene it sees, from an image sequence.
+Code for the M.Sc. thesis work on **monocular image localization and 3-D mapping**: estimating where a single moving
+camera is, and the structure of the scene it sees, from an image sequence.
 
 **Thesis (PDF):** [Image Localization and Mapping, M.Sc. thesis](https://drive.google.com/file/d/1lrzySyqsMnzKxO1TNkdZmlf3Ur-iwSLf/view?usp=sharing)
 
-## What is in this repository
+This is a **classical, non-learned pipeline** (SIFT/ORB features, KLT tracking, RANSAC essential matrix, triangulation,
+Zhang calibration). There are no trained weights and therefore no checkpoints (see `checkpoints/README.md`).
 
-The `camera_localization/` folder holds the Python code written for the thesis: a from-scratch camera-calibration routine, two-view relative pose estimation, and KLT keypoint tracking with a live camera-motion plot. The frame-to-frame visual-odometry pipeline that the thesis builds on is hosted separately by a collaborator at [ranjanZ/Image_localization](https://github.com/ranjanZ/Image_localization) and is described further down.
+## What is here
 
-| File (in `camera_localization/SOURCE/`) | Main function | Purpose |
-|---|---|---|
-| `callibrate.py` | `calculate_K()` | Camera intrinsics from chessboard photos (Zhang-style calibration: corner detection, point normalisation, per-view homographies, non-linear refinement) |
-| `cal_RT.py` | `returnRT(img1, img2)` | Relative rotation and translation between two views that share some scene (fundamental matrix, essential matrix, pose decomposition) |
-| `matching.py` | `find_keypoints(old_frame, new_frame)`, `draw_matches(...)` | KLT-tracked keypoint correspondences between successive frames, and a visualisation of the tracks |
-| `video_plot.py` | `capture_video_and_plot()` | Captures live video, tracks keypoints and plots optical flow with the estimated camera movement |
+`imagelocmap/` (installable package, `pip install -e .`, CLI `python -m imagelocmap`):
 
-Three chessboard photographs are included in `camera_localization/DATA/CALLIBRATION/`. The other sample photographs and the recorded tracking video used during development are not published here.
+| module | content |
+|---|---|
+| `calibration.py` | Zhang calibration: DLT homographies, closed-form K, joint non-linear refinement of K, view poses (+ optional radial distortion) |
+| `two_view.py` | normalized 8-point F/E, essential matrix from F, pose decomposition, **cheirality selection**, RANSAC pose (`estimate_pose`) |
+| `tracking.py` | SIFT / Shi-Tomasi / ORB detection, pyramidal KLT (21x21, 3 levels) with 1 px backward check, ORB Hamming matching |
+| `triangulation.py` | `cv2.triangulatePoints` wrapper, cheirality mask, reprojection error, triangulation angle, **relative scale from point-pair distance ratios** |
+| `odometry.py` | monocular VO: keyframe selection, pose, scale chaining, loss handling |
+| `evaluation.py` | Umeyama Sim(3), ATE, RPE, KITTI/TUM readers, plots |
+| `benchmark.py`, `cli.py` | the evaluated variants and the command line |
 
-## Visual-odometry sample sequence and camera path
+`legacy/` holds the original 2020 thesis scripts untouched, plus the visual-odometry loop from the author's separate
+[`Image_localization`](https://github.com/ranjanZ/Image_localization) repository (`legacy/external_Image_localization/`),
+whose triangulation was commented out and replaced by random placeholder points. That missing part (real triangulation,
+cheirality, relative scale, keyframes) is what `imagelocmap` now implements. (The private `Localization` repository only
+contains the same thesis scripts, not the VO loop.)
 
-![A frame from the sample sequence and the camera path stored with it](docs/localization_sample.png)
+## Results (measured; protocol and caveats in `docs/PROTOCOL.md`, all numbers in `results/RESULTS.md`)
 
-*Left: frame 40 of the 151-frame sample sequence in `Image_localization/data/KITTI_sample/images` (from the KITTI odometry benchmark, [cvlibs.net/datasets/kitti](https://www.cvlibs.net/datasets/kitti/)). Right: the x-z camera positions in the two pose files shipped with the sample, `poses.txt` and `py-MVO_Poses.txt` (the latter named after the py-MVO monocular visual-odometry format used for the parameter file). The figure only plots those two stored files; it is not a new run of the pipeline.*
+Metric: ATE (translation RMSE) after **Sim(3) alignment** to ground truth, because monocular scale is unobservable; RPE over 10
+frames (KITTI) / 1 s (TUM) after the same alignment. Mean +- std over seeds (the seed changes only RANSAC and pair sampling).
+Alignment uses ground truth and keyframes only; do not compare with leaderboard numbers.
 
-## Method
+**KITTI odometry sequence 00, frames 0-150** (the 151-frame sample from the author's repository; ~110 m of path; 5 seeds):
 
-The pipeline in the external `Image_localization` repository (`src/localization.py` and `src/core.py`) is a frame-to-frame monocular visual odometry loop:
+| variant | poses | ATE [m] | RPE-10f trans [m] | RPE rot [deg] |
+|---|---|---|---|---|
+| `ours-sift-klt` (SIFT + KLT, keyframes, triangulated scale) | 117 | 0.39 +- 0.06 | 0.39 +- 0.03 | 0.65 |
+| `ours-every-frame` (no keyframe selection) | 151 | 0.59 +- 0.18 | 0.43 +- 0.08 | 0.62 |
+| `ours-orb` (ORB + descriptor matching) | 98 | 7.60 +- 0.29 | 4.60 +- 0.07 | 1.80 |
+| `cv2-recoverpose-unit` (baseline: `recoverPose`, unit step) | 151 | 5.03 | 2.32 | 0.62 |
+| `cv2-recoverpose-oracle-scale` (uses GT step lengths; reference only) | 151 | 0.25 | 0.19 | 0.62 |
 
-1. **Features.** SIFT keypoints are detected on the first frame (`getNewFeatures`) and re-detected when fewer than 500 tracked points remain.
-2. **Tracking.** Points are followed between consecutive frames with the pyramidal Kanade-Lucas-Tomasi tracker (21x21 window, 3 pyramid levels). A backward-tracking check keeps only points that return to within 1 pixel of where they started.
-3. **Relative pose.** The essential matrix is estimated with RANSAC (`cv2.findEssentialMat`, probability 0.999, threshold 1.0) using the camera matrix `K` from `camera_matrix.py`, and rotation and translation are recovered with `cv2.recoverPose`.
-4. **Trajectory.** Frames with dominant forward motion update the global pose: rotations are concatenated and the translation is advanced by `Scale * R t`, where `getRelativeScale` takes the median ratio of point-pair distances between two consecutive 3-D point clouds.
+Reading: with the triangulated relative scale the pipeline follows the 110 m path to ~0.4 m after Sim(3) alignment, an order
+of magnitude better than the unit-step `recoverPose` baseline and within ~0.15 m of the GT-scale oracle; keyframe selection helps
+(0.39 vs 0.59 m). The ORB variant is worse than the baseline: ORB descriptor matching keeps few tracks alive across three
+keyframes, so the triangulated scale ratio was available for only ~24 of 97 steps (73 fallbacks to the previous step length) and rotations are also worse. Trajectory
+plot: `results/kitti_sample/kitti00_sample_0-150_trajectories.png`.
 
-In this snapshot the triangulation call that should produce those 3-D point clouds is commented out and replaced by placeholder random points, so the metric scale step is not complete; the code is best read as the structure of the pipeline rather than a finished SLAM system. `src/main.py` loops over the sample images and prints the rotation angles per frame.
+**TUM RGB-D `freiburg1_xyz`** (handheld, 798 frames, 8 m path in a ~1 m volume; 3 seeds). **The pipeline fails here:**
 
-No quantitative results (trajectory error, runtime) are included in the repositories, so none are reported here; see the thesis for the evaluated results.
+| variant | poses | ATE [m] | align scale | RPE-1s trans [m] | RPE rot [deg] |
+|---|---|---|---|---|---|
+| `ours-sift-klt` | 390 | 0.169 | 0.0003 | 0.26 | 4.65 |
+| `ours-every-frame` | 796 | 0.158 | 0.004 | 0.24 | 4.79 |
+| `ours-orb` | 394 | 0.170 | 0.004 | 0.26 | 6.11 |
+| `cv2-recoverpose-unit` | 441 | 0.136 | 0.012 | 0.17 | 4.22 |
+| `cv2-recoverpose-oracle-scale` (GT step lengths) | 441 | 0.151 | 0.407 | 0.20 | 4.22 |
 
-## Repository structure
+ATE of 0.14-0.17 m is about the size of the whole trajectory (see `results/tum_fr1_xyz/freiburg1_xyz_trajectories.png`; the
+`ours-sift-klt` curve has collapsed to a point because the estimated scale drifted by four orders of magnitude). Even with
+ground-truth step lengths the oracle variant does not recover the path, so the cause is not only scale: the two-view pose is poorly
+conditioned here (small baselines of a few cm, flow dominated by rotation; median translation-direction error ~10 deg with sign flips;
+GT-consistency check in `docs/PROTOCOL.md`), and chaining per-step scale ratios from such triangulations drifts. An odometry
+without local bundle adjustment or a map is the wrong tool for this sequence; this is reported as a limitation, not tuned away
+(the parallax sweep in `results/RESULTS.md` shows no threshold rescues it).
 
-```
-Image-Localization-and-Mapping/
-    camera_localization/
-        SOURCE/             callibrate.py, cal_RT.py, matching.py, video_plot.py
-        DATA/
-            CALLIBRATION/   chessboard images used by calculate_K()
-            temp/           scratch folder used by matching.py (previous keypoints)
-    docs/                   figure used in this README
-```
+Calibration on the three chessboard photographs (`legacy/camera_localization/DATA/CALLIBRATION`): reprojection RMS equals
+`cv2.calibrateCamera` with the same model to 4 decimals (0.6977 px without distortion, 0.3655 px with k1, k2). Only three views of one
+board: treat the intrinsics as a demonstration, not a camera model.
 
-## How to run
+## Limitations
 
-Inferred from the code (there is no requirements file). Python 3 with `numpy`, `scipy`, `matplotlib`, `scikit-image` and OpenCV. The scripts read their data relative to the current directory (`DATA/...`) and import each other from `SOURCE/`, so run them from inside `camera_localization/`:
+* Open-loop odometry: no mapping, no bundle adjustment, no loop closure; drift is expected.
+* Two evaluation sequences only, one of them a 151-frame excerpt; the same sequences are used to report and to look at behaviour, there is no held-out split. The full KITTI evaluation path exists (`--dataset kitti`) but was **not run** (registration-gated download).
+* Scale is chained from step to step and is the weakest component (see TUM above).
+* A keyframe rule based on triangulation angle (1 deg) was tried and rejected: it removed 60 % of KITTI keyframes (ATE 2.7 m) and did not help TUM; it remains as an off-by-default option (`min_kf_tri_angle_deg`).
+
+## Quickstart
+
+Python 3.10 (tested), CPU only.
 
 ```bash
-cd camera_localization
-python -c "import sys; sys.path.append('SOURCE'); from callibrate import calculate_K; print(calculate_K())"
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt          # pinned: numpy 1.26.4, scipy 1.13.1, opencv-python-headless 4.10.0.84, matplotlib 3.9.2, pytest 8.3.3, evo 1.30.4
+pip install -e . --no-deps               # optional: installs the `imagelocmap` command
+bash scripts/download_data.sh data       # KITTI sample (author's repo) + TUM fr1/xyz (CC BY 4.0); ~0.5 GB, can be slow
+python -m pytest -q tests                # 28 tests, ~5 s
+bash scripts/run_all.sh                  # tests + calibration + VO on both sequences + sweeps -> results/RESULTS.md
 ```
 
-`returnRT(img1, img2)` and the live-video script need your own images or a camera; the sample photographs are not included.
-
-To try the visual-odometry sample sequence from the thesis work, use the external repository:
+Single commands:
 
 ```bash
-git clone https://github.com/ranjanZ/Image_localization.git
-cd Image_localization/src
-python main.py        # reads ../data/KITTI_sample/images and prints per-frame rotation angles
+python -m imagelocmap calibrate "legacy/camera_localization/DATA/CALLIBRATION/*.jpeg" --dist 2
+python -m imagelocmap pose frame1.png frame2.png --K "[[718.856,0,607.19],[0,718.856,185.22],[0,0,1]]"
+python -m imagelocmap vo --dataset kitti-sample --root data/kitti_sample --out results/kitti_sample --seeds 0 1 2
+python -m imagelocmap vo --dataset tum --root data/tum/rgbd_dataset_freiburg1_xyz --out results/tum
 ```
 
-Needs `numpy`, `matplotlib` and `opencv-contrib-python` (SIFT is created through `cv2.xfeatures2d`).
+Full KITTI odometry (optional): register at cvlibs.net, download the grayscale odometry set and the ground-truth poses, then
+`python -m imagelocmap vo --dataset kitti --root <root> --seq 00`.
+
+## Checkpoints
+
+| name | size | sha256 | how to evaluate |
+|---|---|---|---|
+| none (classical pipeline, nothing is trained) | - | - | - |
+
+## Data, licences, citation
+
+* Code: see the repository licence (none was set in the 2020 repository; to be decided by the author).
+* KITTI is CC BY-NC-SA 3.0 (Geiger et al., "Are we ready for autonomous driving? The KITTI vision benchmark suite", CVPR 2012); images are downloaded by the script and never committed.
+* TUM RGB-D is CC BY 4.0 (Sturm et al., "A benchmark for the evaluation of RGB-D SLAM systems", IROS 2012).
+* Zhang, "A flexible new technique for camera calibration", PAMI 2000; Umeyama, "Least-squares estimation of transformation parameters between two point patterns", PAMI 1991.
 
 ## Author
 

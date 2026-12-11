@@ -30,6 +30,7 @@ class VOConfig:
     ransac_prob: float = 0.999
     ransac_thresh: float = 1.0
     back_thresh: float = 1.0
+    min_kf_tri_angle_deg: float = 0.0  # optional (off): median triangulation angle of the inliers a keyframe must reach
     min_tri_angle_deg: float = 0.75   # points used for scale must have at least this triangulation angle
     max_reproj_px: float = 2.0
     min_scale_points: int = 12
@@ -61,8 +62,8 @@ class VisualOdometry:
         self.fe = (ORBFrontend(self.cfg.max_features) if self.cfg.frontend == "orb"
                    else KLTFrontend(self.cfg.detector, self.cfg.max_features, self.cfg.back_thresh))
         self.rng = np.random.default_rng(self.cfg.seed)
-        self.stats = dict(n_keyframes=0, n_lost=0, n_rejected=0, n_scale_fallback=0, n_frames=0,
-                          scale_pairs=[], tracks=[], inliers=[])
+        self.stats = dict(n_keyframes=0, n_lost=0, n_rejected=0, n_low_angle=0, n_scale_fallback=0, n_frames=0,
+                          scale_pairs=[], tracks=[], inliers=[], scale_ratios=[], steps=[])
         self._prev_gray = None
         self.next_id = 0
 
@@ -161,6 +162,7 @@ class VisualOdometry:
             self.stats["n_scale_fallback"] += 1
             return self.L, "fallback"
         self.stats["scale_pairs"].append(int(n_used))
+        self.stats["scale_ratios"].append((self._cur_id, float(s)))
         return self.L * s, "tri"
 
     def _try_keyframe(self, frame_id, gray, both):
@@ -173,6 +175,12 @@ class VisualOdometry:
         self.stats["inliers"].append(int(res.inliers.sum()))
         if not res.ok or res.inliers.sum() < cfg.min_inliers:
             return False
+        if cfg.keyframes == "adaptive" and cfg.min_kf_tri_angle_deg > 0:
+            # pixel parallax alone cannot tell baseline from rotation; require real triangulation angle
+            ang = triangulation_angle_deg(res.points[res.front], res.R, res.t)
+            if len(ang) == 0 or np.median(ang) < cfg.min_kf_tri_angle_deg:
+                self.stats["n_low_angle"] += 1
+                return False
         self._cur_cloud = None
         L, how = self._step_length(res.R, res.t, x1, x2, res.points, res.front, ids)
         # relative camera motion keyframe -> current: x_cur = R x_kf + L t  =>  T_cur<-kf
@@ -186,6 +194,7 @@ class VisualOdometry:
         elif cfg.scale == "triangulation":
             self.prev_cloud = None
         self.last_motion = (res.R, res.t, L)
+        self.stats["steps"].append((self.kf_id, frame_id, float(L)))
         self.stats["n_keyframes"] += 1
         self.frame_ids.append(frame_id)
         self.poses.append(self.T_wc.copy())
@@ -229,8 +238,10 @@ def run_vo(frames: Iterable, K, cfg: Optional[VOConfig] = None, gt_step=None, ve
             first = False
         else:
             vo.process(fid, gray)
-    info = dict(config=asdict(vo.cfg), **{k: v for k, v in vo.stats.items() if k not in ("scale_pairs", "tracks", "inliers")})
+    info = dict(config=asdict(vo.cfg), **{k: v for k, v in vo.stats.items() if k not in ("scale_pairs", "tracks", "inliers", "scale_ratios", "steps")})
     info["median_tracks"] = float(np.median(vo.stats["tracks"])) if vo.stats["tracks"] else 0.0
     info["median_inliers"] = float(np.median(vo.stats["inliers"])) if vo.stats["inliers"] else 0.0
     info["median_scale_pairs"] = float(np.median(vo.stats["scale_pairs"])) if vo.stats["scale_pairs"] else 0.0
+    info["_scale_ratios"] = vo.stats["scale_ratios"]
+    info["_steps"] = vo.stats["steps"]
     return VOResult(vo.frame_ids, vo.poses, info)

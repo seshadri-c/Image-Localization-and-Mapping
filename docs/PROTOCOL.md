@@ -16,7 +16,8 @@ before running and **not tuned on the evaluation sequences**):
 2. Pyramidal KLT, 21x21 window, 3 pyramid levels; a track survives only if the forward step succeeded, stays in the
    image and the backward track returns within 1 px.
 3. A frame becomes a *keyframe* when the median pixel displacement of the tracks shared with the last keyframe is
-   >= 6 px (10 px on the 30 Hz TUM data), or when the shared tracks run low (< 90) while at least 2 px of parallax exist.
+   at least 6 px (10 px on the 30 Hz TUM data; both chosen a priori, see the sensitivity sweep in RESULTS.md), or when the
+   shared tracks run low (< 90) while at least 2 px of parallax exist.
 4. Keyframe -> frame pose: `cv2.findEssentialMat` (5-point RANSAC, prob 0.999, threshold 1.0 px), then **our own**
    cheirality selection among the four decompositions (triangulate the inliers with `cv2.triangulatePoints`, keep the
    candidate with most points in front of both cameras; the step is rejected if < 50 % of the inliers pass or < 8 points).
@@ -70,11 +71,24 @@ Monocular scale is ambiguous, so an unaligned error is meaningless. For every me
 5. **No loop closure, no mapping, no bundle adjustment.** This is open-loop frame-to-keyframe odometry; drift is expected
    and grows with path length. Numbers are not comparable with SLAM systems (ORB-SLAM etc.) that correct drift.
 6. **There is no train/test split** because nothing is learned. Default thresholds were chosen from the README / common
-   practice before the first run and were not changed after seeing results, except one dataset-level setting
-   (TUM parallax 10 px and loss gap 60 frames, because of the 30 Hz frame rate). The sequences are still few; the ranking of
-   variants may not carry over to other data.
+   practice before the first run and were not changed after seeing results. The one dataset-level setting (parallax 10 px,
+   loss gap 60 frames on 30 Hz TUM data) was fixed before running; `results/RESULTS.md` also contains a sweep over the parallax
+   threshold on both sequences so the sensitivity is visible. There are only two sequences, and the same ones are used to
+   report: the ranking of variants may not carry over to other data.
 7. The oracle variant uses ground-truth path lengths and must not be quoted as a monocular result.
 8. Results are single runs of a deterministic data stream: the +- values show algorithmic randomness only.
+
+## 3b. Negative results and diagnostics (so nobody repeats them)
+
+* **TUM fr1/xyz fails** for every variant, including the oracle-scale one. A diagnostic on 17 frame pairs (6 frames apart; `scripts/diag_tum_two_view.py`, not
+  part of `run_all.sh`; the scale statistic comes from `scripts/diag_scale.py`) showed: the ground-truth relative pose gives a median Sampson error of ~1 px on the KLT tracks (so GT frame
+  conventions and undistortion are consistent), while the estimated essential matrix has a median rotation error of ~0.7 deg and a
+  median translation-direction error of ~10 deg, with some >100 deg flips, at step lengths of 3-9 cm and rotation-dominated flow
+  (median 36 px). Per-step log-ratio error of the scale estimate had std 0.58 on TUM and 0.04 on KITTI.
+* A keyframe rule requiring a median triangulation angle of 1 deg was tried after looking at TUM: it kept only 46 of 151 KITTI poses
+  (ATE 2.7 m) and TUM stayed at ATE 0.16 m. It is left as an option, off by default. The first runs (pixel parallax only) are the
+  reported ones, i.e. the final code reproduces them.
+* The ORB variant loses most tracks over three keyframes; with a looser ratio test it might do better, but the threshold was not tuned.
 
 ## 4. Deviations from the 2020 / 2021 original (`legacy/`)
 

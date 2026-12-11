@@ -46,5 +46,16 @@ if os.path.exists(cal):
         L.append(f"| {k} | {v['ours']['rms_px']:.4f} | {v['opencv']['rms_px']:.4f} | {v['ours']['K'][0][0]:.1f} | "
                  f"{v['opencv']['K'][0][0]:.1f} | {v['ours']['K'][1][1]:.1f} | {v['opencv']['K'][1][1]:.1f} |")
     L.append("")
+for f in sorted(glob.glob(os.path.join(root, "sweep", "*_parallax.json"))):
+    d = json.load(open(f))
+    by = OrderedDict()
+    for r in d["rows"]:
+        by.setdefault(r["min_parallax_px"], []).append(r)
+    L += [f"## Keyframe parallax sensitivity, `ours-sift-klt`, {d['sequence']}", "",
+          "| min parallax [px] | poses | scale fallbacks | lost | ATE rmse [m] | align scale | RPE trans [m] | RPE rot [deg] |", "|---|---|---|---|---|---|---|---|"]
+    for k, v in by.items():
+        L.append(f"| {k:g} | {v[0]['n_poses']} | {v[0]['n_scale_fallback']} | {v[0]['n_lost']} | {ms([x['ate_rmse'] for x in v])} | "
+                 f"{ms([x['align_scale'] for x in v], '{:.4f}')} | {ms([x['rpe_trans'] for x in v])} | {ms([x['rpe_rot'] for x in v], '{:.2f}')} |")
+    L.append("")
 open(os.path.join(root, "RESULTS.md"), "w").write("\n".join(L) + "\n")
 print("\n".join(L))
