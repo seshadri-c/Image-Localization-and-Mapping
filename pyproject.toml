@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "imagelocmap"
+version = "2.0.0"
+description = "Classical monocular localization: Zhang calibration, two-view pose, KLT tracking, visual odometry"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "opencv-python-headless>=4.8", "matplotlib>=3.7"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+eval = ["evo"]
+
+[project.scripts]
+imagelocmap = "imagelocmap.cli:main"
+
+[tool.setuptools]
+packages = ["imagelocmap"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
