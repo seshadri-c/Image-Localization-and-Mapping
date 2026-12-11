@@ -1,20 +1,23 @@
 # Image Localization and Mapping
 
-Code pointers for the M.Sc. thesis work on **monocular image localization and 3-D mapping**: estimating where a single moving camera is, and the structure of the scene it sees, from an image sequence.
+Code for the M.Sc. thesis work on **monocular image localization and 3-D mapping**: estimating where a single moving camera is, and the structure of the scene it sees, from an image sequence.
 
 **Thesis (PDF):** [Image Localization and Mapping, M.Sc. thesis](https://drive.google.com/file/d/1lrzySyqsMnzKxO1TNkdZmlf3Ur-iwSLf/view?usp=sharing)
 
-This repository is an umbrella: it does not hold source files itself. Its three top-level folders are git submodule entries that point at separate repositories (pinned to the commits shown), which is why they appear as empty, non-clickable folders on GitHub.
+## What is in this repository
 
-| Folder | Points to | Pinned commit | Notes |
-|--------|-----------|---------------|-------|
-| `Image_localization` | [ranjanZ/Image_localization](https://github.com/ranjanZ/Image_localization) | `b6f0113` | Public. Visual-odometry pipeline and a 151-frame sample sequence |
-| `3DV` | `ranjanZ/3DV` | `94c1f9c` | Not a public repository |
-| `Localization` | `seshadri-c/Localization` | `f3d4dbb` | Not a public repository |
+The `camera_localization/` folder holds the Python code written for the thesis: a from-scratch camera-calibration routine, two-view relative pose estimation, and KLT keypoint tracking with a live camera-motion plot. The frame-to-frame visual-odometry pipeline that the thesis builds on is hosted separately by a collaborator at [ranjanZ/Image_localization](https://github.com/ranjanZ/Image_localization) and is described further down.
 
-The rest of this page describes only what can be seen in the public `Image_localization` repository.
+| File (in `camera_localization/SOURCE/`) | Main function | Purpose |
+|---|---|---|
+| `callibrate.py` | `calculate_K()` | Camera intrinsics from chessboard photos (Zhang-style calibration: corner detection, point normalisation, per-view homographies, non-linear refinement) |
+| `cal_RT.py` | `returnRT(img1, img2)` | Relative rotation and translation between two views that share some scene (fundamental matrix, essential matrix, pose decomposition) |
+| `matching.py` | `find_keypoints(old_frame, new_frame)`, `draw_matches(...)` | KLT-tracked keypoint correspondences between successive frames, and a visualisation of the tracks |
+| `video_plot.py` | `capture_video_and_plot()` | Captures live video, tracks keypoints and plots optical flow with the estimated camera movement |
 
-## Sample sequence and camera path
+Three chessboard photographs are included in `camera_localization/DATA/CALLIBRATION/`. The other sample photographs and the recorded tracking video used during development are not published here.
+
+## Visual-odometry sample sequence and camera path
 
 ![A frame from the sample sequence and the camera path stored with it](docs/localization_sample.png)
 
@@ -22,7 +25,7 @@ The rest of this page describes only what can be seen in the public `Image_local
 
 ## Method
 
-The pipeline in `Image_localization/src` (`localization.py`, `core.py`) is a frame-to-frame monocular visual odometry loop:
+The pipeline in the external `Image_localization` repository (`src/`: `localization.py`, `core.py`) (`localization.py`, `core.py`) is a frame-to-frame monocular visual odometry loop:
 
 1. **Features.** SIFT keypoints are detected on the first frame (`getNewFeatures`) and re-detected when fewer than 500 tracked points remain.
 2. **Tracking.** Points are followed between consecutive frames with the pyramidal Kanade-Lucas-Tomasi tracker (21x21 window, 3 pyramid levels). A backward-tracking check keeps only points that return to within 1 pixel of where they started.
@@ -37,23 +40,34 @@ No quantitative results (trajectory error, runtime) are included in the reposito
 
 ```
 Image-Localization-and-Mapping/
-    3DV/                  submodule entry (ranjanZ/3DV)
-    Image_localization/   submodule entry (ranjanZ/Image_localization)
-        src/              main.py, localization.py, core.py, camera_matrix.py
-        data/KITTI_sample/  images/, intrinsics.txt, CameraParams.txt, poses.txt, py-MVO_Poses.txt
-    Localization/         submodule entry (seshadri-c/Localization)
-    docs/                 figure used in this README
+    camera_localization/
+        SOURCE/             callibrate.py, cal_RT.py, matching.py, video_plot.py
+        DATA/
+            CALLIBRATION/   chessboard images used by calculate_K()
+            temp/           scratch folder used by matching.py (previous keypoints)
+    docs/                   figure used in this README
 ```
 
 ## How to run
 
-Inferred from the code in `Image_localization` (there is no requirements file). You need Python 3 with `numpy`, `matplotlib` and an OpenCV build that includes the contrib modules (`opencv-contrib-python`, because SIFT is created through `cv2.xfeatures2d`).
+Inferred from the code (there is no requirements file). Python 3 with `numpy`, `scipy`, `matplotlib`, `scikit-image` and OpenCV. The scripts read their data relative to the current directory (`DATA/...`) and import each other from `SOURCE/`, so run them from inside `camera_localization/`:
+
+```bash
+cd camera_localization
+python -c "import sys; sys.path.append('SOURCE'); from callibrate import calculate_K; print(calculate_K())"
+```
+
+`returnRT(img1, img2)` and the live-video script need your own images or a camera; the sample photographs are not included.
+
+To try the visual-odometry sample sequence from the thesis work, use the external repository:
 
 ```bash
 git clone https://github.com/ranjanZ/Image_localization.git
 cd Image_localization/src
 python main.py        # reads ../data/KITTI_sample/images and prints per-frame rotation angles
 ```
+
+Needs `numpy`, `matplotlib` and `opencv-contrib-python` (SIFT is created through `cv2.xfeatures2d`).
 
 ## Author
 
