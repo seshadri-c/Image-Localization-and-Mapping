@@ -1,0 +1,120 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,booktabs,graphicx,amsmath,array,hyperref,float}
+\setlength{\parskip}{0.4em}\setlength{\parindent}{0pt}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\title{Monocular Visual Odometry with Triangulated Relative Scale:\\ A Short Technical Report}
+\author{Seshadri Mazumder, RKMVERI (M.Sc.)}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+We describe a classical, non-learned monocular visual odometry pipeline (SIFT/ORB features, KLT tracking, RANSAC essential matrix, triangulation, Zhang calibration) and evaluate it on a 151-frame excerpt of KITTI odometry sequence~00 and on TUM RGB-D \code{freiburg1\_xyz}. The code revives a 2020 thesis implementation whose triangulation had been replaced by random placeholder points. On the KITTI excerpt (about 110~m of path, 5 seeds) the full variant reaches an ATE of $0.39\pm0.06$~m after Sim(3) alignment, against 5.03~m for a unit-step \code{recoverPose} baseline and 0.25~m for an oracle that is given ground-truth step lengths. On TUM \code{freiburg1\_xyz} every variant, including the oracle, fails, and we report that failure rather than tune it away. The ORB variant is worse than the baseline on KITTI and was not tuned. The KITTI evaluation covers only a short excerpt and is not comparable to leaderboard numbers.
+\end{abstract}
+
+\section{Method}
+The pipeline (\code{imagelocmap/}) turns a grayscale sequence and intrinsics $K$ into camera-to-world poses $T_{wc}$ at keyframes. The first keyframe is the identity and the unit of length is the (arbitrary) length of the first step; nothing in the input fixes metric scale.
+
+\paragraph{Calibration.} Zhang's method: DLT homographies from chessboard views, closed-form $K$, then joint non-linear refinement of $K$ and all view poses, with optional radial distortion. Sub-pixel corners are kept as floats. On three chessboard photographs the reprojection RMS equals that of \code{cv2.calibrateCamera} with the same model to four decimals (0.6977~px without distortion, 0.3655~px with $k_1,k_2$; Table~\ref{tab:calib}). With only three views of one board the intrinsics are weakly constrained and should be read as a demonstration, not a camera model.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}\toprule
+model & ours RMS [px] & \code{cv2} RMS [px] & $f_x$ (ours / cv2) & $f_y$ (ours / cv2)\\\midrule
+radial\_k0 & 0.6977 & 0.6977 & 1249.5 / 1249.5 & 1252.8 / 1252.8\\
+radial\_k2 & 0.3655 & 0.3655 & 1137.6 / 1137.6 & 1140.7 / 1140.7\\\bottomrule
+\end{tabular}
+\caption{Calibration on three chessboard photos (7$\times$6 inner corners, unit squares).}\label{tab:calib}
+\end{table}
+
+\paragraph{Tracking.} SIFT keypoints are detected on the first frame and re-detected (away from existing tracks) when fewer than 500 tracks remain. Pyramidal KLT (21$\times$21 window, 3 levels) is used; a track survives only if the forward step succeeded, it stays in the image, and the backward track returns within 1~px.
+
+\paragraph{Two-view pose.} The essential matrix is estimated with \code{cv2.findEssentialMat} (5-point RANSAC, probability 0.999, 1.0~px threshold). The conventions are $x_2^\top F x_1=0$ and $x_2=Rx_1+t$ throughout; the repository also contains a normalized 8-point implementation of $F/E$ and its decomposition.
+
+\paragraph{Triangulation and cheirality.} The essential matrix decomposes into four $(R,t)$ candidates. Our own selection triangulates the inliers with \code{cv2.triangulatePoints} for each candidate and keeps the one with most points in front of both cameras. A step is rejected if fewer than 50\% of the inliers pass or fewer than 8 points remain.
+
+\paragraph{Relative scale.} Inlier points are triangulated (reprojection error $<2$~px, triangulation angle $\ge0.75^\circ$). The same physical points, matched by track id, were triangulated at the previous keyframe pair. The ratio of distances between random point pairs (median over 300 pairs, at least 12 common points) is the ratio of consecutive step lengths. If it cannot be computed (too few common points, or a ratio outside $[0.2,5]$) the previous step length is reused and a \emph{scale fallback} is counted. Scale is therefore chained step to step, which makes it the weakest component.
+
+\paragraph{Keyframes and loss handling.} A frame becomes a keyframe when the median pixel displacement of tracks shared with the last keyframe is at least 6~px (10~px on the 30~Hz TUM data), or when shared tracks run low ($<90$) while at least 2~px of parallax exist. If no keyframe is accepted for 15 frames or the tracks run out, the system is declared lost, the last relative motion is repeated (constant velocity), and tracking restarts. Poses are composed as plain matrix products, $T_{w,\mathrm{cur}}=T_{w,\mathrm{kf}}\,T_{\mathrm{cur},\mathrm{kf}}^{-1}$.
+
+\section{Evaluation protocol}
+\paragraph{Data.} KITTI odometry sequence~00, frames 0--150 (the 151-frame sample from the author's earlier repository; about 109.9~m of ground-truth path), 5 seeds. TUM RGB-D \code{freiburg1\_xyz} (handheld, 798 frames, 8.0~m path), 3 seeds, images undistorted with the published coefficients. The seed changes only RANSAC sampling and the sampling of point pairs for scale; the rest is deterministic, so the reported $\pm$ reflects algorithmic randomness, not data variation.
+
+\paragraph{Metric.} Because monocular scale is unobservable, estimated keyframe positions are aligned to ground truth with a Sim(3) fit (Umeyama) and \textbf{ATE} is the RMSE of the remaining position error in metres of the ground-truth scale. \textbf{RPE} uses the same alignment, a delta of 10 frames (KITTI) or 1~s (TUM), and reports translation RMSE and rotation RMSE. Our ATE is cross-checked against \code{evo} 1.30.4 in the test suite. The alignment fits seven parameters to the answer, so it favours any trajectory that is merely shaped right, and a good ATE does not imply that metric scale was recovered. Methods are scored on different pose sets (keyframes only), so ATE must be read together with the number of poses, the alignment scale and RPE.
+
+\paragraph{Variants.}
+\begin{itemize}\setlength\itemsep{0pt}
+\item \code{ours-sift-klt}: the pipeline above.
+\item \code{ours-orb}: ORB detection with Hamming matching (ratio 0.8, one-to-one) replaces SIFT+KLT; the rest is identical.
+\item \code{ours-every-frame}: no keyframe selection; every frame is related to the previous one.
+\item \code{cv2-recoverpose-unit}: baseline with the same tracks, \code{cv2.recoverPose}, and a unit step every frame (what the commented-out 2020 loop reduces to).
+\item \code{cv2-recoverpose-oracle-scale}: as above but with step lengths from ground truth. This is not a monocular method; it is an upper-bound reference that isolates the cost of scale estimation.
+\end{itemize}
+Default thresholds were fixed from the original README and common practice before the first run and were not changed afterwards. There is no train/test split because nothing is learned; the same two sequences are used to report and to inspect behaviour.
+
+\section{Results}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrrr}\toprule
+variant & poses & ATE [m] & align scale & RPE-10f [m] & RPE rot [deg]\\\midrule
+\code{ours-sift-klt} & 117/151 & $0.389\pm0.056$ & 0.754 & $0.391\pm0.033$ & 0.65\\
+\code{ours-every-frame} & 151/151 & $0.589\pm0.178$ & 0.688 & $0.431\pm0.079$ & 0.62\\
+\code{ours-orb} & 98/151 & $7.603\pm0.293$ & 2.337 & $4.600\pm0.074$ & 1.80\\
+\code{cv2-recoverpose-unit} & 151/151 & 5.028 & 0.764 & 2.320 & 0.62\\
+\code{cv2-recoverpose-oracle}$^\dagger$ & 151/151 & 0.248 & 1.003 & 0.186 & 0.62\\\bottomrule
+\end{tabular}
+\caption{KITTI sequence 00, frames 0--150, 5 seeds, ATE after Sim(3). $^\dagger$Uses ground-truth step lengths; reference only. The two \code{cv2} variants have zero variance over seeds in the reported precision.}\label{tab:kitti}
+\end{table}
+
+With the triangulated relative scale the pipeline follows the roughly 110~m path to about 0.4~m after alignment, an order of magnitude better than the unit-step baseline and about 0.14~m from the oracle. Keyframe selection helps (0.39 vs.\ 0.59~m ATE). Scale fallbacks were rare for the SIFT variants (1 per run). The ORB variant is worse than the baseline: only 98 poses are accepted, and the triangulated scale ratio was available for only about 24 of 97 steps (73 fallbacks to the previous step length); its rotation error is also higher (1.80$^\circ$).
+
+\paragraph{Keyframe parallax sensitivity.} The sweep in \code{results/RESULTS.md} for \code{ours-sift-klt} on KITTI gives ATE of 0.503 (3~px, 149 poses), 0.412 (6~px, 117 poses), 0.839 (12~px, 80 poses) and 0.387~m (24~px, 50 poses), so the result is not monotone in the threshold and the choice of 6~px is not clearly optimal. (The 6~px sweep entry, 0.412$\pm$0.062~m, differs from the 0.389~m in Table~\ref{tab:kitti}; the results file does not explain the difference and we have not investigated it.) A keyframe rule based on a 1$^\circ$ triangulation angle was tried and rejected: it kept 46 of 151 KITTI poses (ATE 2.7~m) and did not help TUM. It remains as an off-by-default option.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.78\linewidth]{../../results/kitti_sample/kitti00_sample_0-150_trajectories.png}
+\caption{KITTI sample trajectories after Sim(3) alignment (from \code{results/}).}
+\end{figure}
+
+\section{The TUM fr1/xyz failure}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrrr}\toprule
+variant & poses & ATE [m] & align scale & RPE-1s [m] & RPE rot [deg]\\\midrule
+\code{ours-sift-klt} & 390/798 & 0.169 & 0.0003 & 0.260 & 4.65\\
+\code{ours-every-frame} & 796/798 & 0.158 & 0.004 & 0.237 & 4.79\\
+\code{ours-orb} & 394/798 & 0.170 & 0.004 & 0.259 & 6.11\\
+\code{cv2-recoverpose-unit} & 441/798 & 0.136 & 0.012 & 0.165 & 4.22\\
+\code{cv2-recoverpose-oracle}$^\dagger$ & 441/798 & 0.151 & 0.407 & 0.197 & 4.22\\\bottomrule
+\end{tabular}
+\caption{TUM \code{freiburg1\_xyz}, 3 seeds. $^\dagger$Ground-truth step lengths. Standard deviations over seeds are 0.000--0.002 in ATE.}\label{tab:tum}
+\end{table}
+
+The pipeline fails on this sequence. ATE of 0.14--0.17~m is about the size of the whole trajectory (a 8~m path inside a roughly 1~m volume), and the \code{ours-sift-klt} trajectory has collapsed to a point: the alignment scale of 0.0003 means the estimated scale drifted by about four orders of magnitude. Since the oracle-scale variant does not recover the path either, the cause is not scale alone.
+
+A diagnostic on 17 frame pairs (6 frames apart; \code{scripts/diag\_tum\_two\_view.py}) showed that the ground-truth relative pose gives a median Sampson error of about 1~px on the KLT tracks, so frame conventions and undistortion are consistent. The estimated essential matrix, however, has a median rotation error of about 0.7$^\circ$ and a median translation-direction error of about 10$^\circ$, with some flips above 100$^\circ$, at step lengths of 3--9~cm and rotation-dominated flow (median 36~px). The per-step log-ratio error of the scale estimate had standard deviation 0.58 on TUM versus 0.04 on KITTI. The two-view pose is therefore poorly conditioned here, and chaining per-step scale ratios from such triangulations drifts. Scale fallbacks are also frequent (200 of the \code{ours-sift-klt} run, 685 for every-frame). A sweep over the parallax threshold (10, 20, 30, 45~px) gives ATE between 0.147 and 0.176~m, so no threshold rescues it. An odometry without local bundle adjustment or a map is the wrong tool for this sequence.
+
+\section{What the legacy code lacked}
+The \code{legacy/} directory keeps the 2020 thesis scripts untouched, plus a visual-odometry loop from a separate repository whose triangulation was commented out and replaced by \code{np.random.random((100, 3))} placeholders. The present code adds or corrects the following.
+\begin{itemize}\setlength\itemsep{0pt}
+\item \textbf{Triangulation} is real (\code{cv2.triangulatePoints}).
+\item \textbf{Cheirality}: the old \code{Calculate\_R\_and\_T} built the four candidates but always returned the first, with no in-front test.
+\item \textbf{Relative scale}: the old code paired consecutive rows of two unrelated point clouds, in a sign convention that did not match its own translation update. We use the same tracked points (by track id) and random pairs.
+\item \textbf{Pose composition}: the old update ($t\leftarrow t-\text{scale}\cdot Rt$, $R\leftarrow R_{\mathrm{rel}}R$) composes in the wrong order for a camera-to-world pose, and a step was accepted only if the translation was dominantly forward, which discards lateral motion. That gate is removed.
+\item \textbf{Keyframes}: parallax-based keyframe selection replaces it.
+\item \textbf{KLT}: status flags are now checked and an inconsistent fallback return is removed.
+\item \textbf{Calibration}: corners are no longer cast to \code{int}, the input is no longer mutated, and extrinsics and intrinsics are refined jointly (the old code refined only the homographies, non-geometrically); radial distortion is optional.
+\item The legacy two-view code used different epipolar conventions in different functions; one convention is now used throughout and is covered by tests.
+\end{itemize}
+
+\section{Limitations}
+\begin{itemize}\setlength\itemsep{0pt}
+\item \textbf{Not full KITTI.} Only a 151-frame, about 110~m excerpt was evaluated. The full-sequence path (\code{--dataset kitti}) exists but was \emph{not run} because the download is registration-gated. KITTI's translation-error-percent and rotation-error metrics over 100--800~m segments were therefore not computed, and our ATE is not comparable with leaderboard numbers or with published ATE of other systems.
+\item \textbf{ORB variant untuned.} A looser ratio test might help, but the threshold was not tuned; the ORB result should not be read as a verdict on ORB features.
+\item Only two sequences, with no held-out split; the ranking of variants may not carry over.
+\item Open-loop odometry: no mapping, no bundle adjustment, no loop closure. Drift is expected and grows with path length; numbers are not comparable with SLAM systems.
+\item Alignment uses ground truth and one global scale; scale drift within a run shows up as error, but a good ATE does not mean metric scale was recovered.
+\item The $\pm$ values reflect RANSAC and pair-sampling randomness only.
+\item Scale chaining is the weakest component and fails on TUM.
+\end{itemize}
+
+\section{Reproducibility}
+The implementation is CPU-only Python 3.10 with pinned dependencies (numpy 1.26.4, scipy 1.13.1, opencv-python-headless 4.10.0.84, matplotlib 3.9.2, pytest 8.3.3, evo 1.30.4). Nothing is trained, so there are no checkpoints. Datasets are fetched by \code{scripts/download\_data.sh} (the KITTI sample from the author's earlier repository, TUM \code{freiburg1\_xyz} under CC BY 4.0) and are never committed. The test suite (28 tests) and the full evaluation are run by \code{scripts/run\_all.sh}, which regenerates \code{results/RESULTS.md}; per-seed JSON files and trajectory plots are in \code{results/}. The numbers in this report were copied from \code{results/RESULTS.md} and \code{README.md}; no experiment was rerun to produce the report. KITTI is CC BY-NC-SA 3.0 and TUM RGB-D is CC BY 4.0; no dataset is redistributed. Code is MIT-licensed.
+\end{document}

@@ -5,6 +5,8 @@ camera is, and the structure of the scene it sees, from an image sequence.
 
 **Thesis (PDF):** [Image Localization and Mapping, M.Sc. thesis](https://drive.google.com/file/d/1lrzySyqsMnzKxO1TNkdZmlf3Ur-iwSLf/view?usp=sharing)
 
+**Technical report (PDF):** [docs/REPORT.pdf](docs/REPORT.pdf) (source: `docs/report/report.tex`)
+
 This is a **classical, non-learned pipeline** (SIFT/ORB features, KLT tracking, RANSAC essential matrix, triangulation,
 Zhang calibration). There are no trained weights and therefore no checkpoints (see `checkpoints/README.md`).
 
