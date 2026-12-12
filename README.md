@@ -120,3 +120,7 @@ Full KITTI odometry (optional): register at cvlibs.net, download the grayscale o
 ## Author
 
 Seshadri Mazumder, RKMVERI (M.Sc.). More at [seshadri-c.github.io](https://seshadri-c.github.io).
+
+## Licence
+
+Code: MIT (see [LICENSE](LICENSE)). Datasets and pretrained models used here keep their own licences; no dataset is redistributed. Trained weights follow the terms of the data they were trained on (see the checkpoint cards).
